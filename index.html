@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BGI Sarthi - Live Bus Tracker</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; margin: 0; padding: 0; }
+    body { background: #f1f5f9; color: #1e293b; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    .header { background: #0f2a52; color: white; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; }
+    .header h1 { font-size: 15px; font-weight: 700; }
+    .header p { font-size: 10px; color: #cbd5e1; margin-top: 2px; }
+    .live-badge { background: #ef4444; color: white; font-size: 10px; font-weight: 700; padding: 4px 10px; border-radius: 20px; display: flex; align-items: center; gap: 5px; }
+    .dot { width: 6px; height: 6px; background: white; border-radius: 50%; animation: blink 1s infinite; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+    .controls { background: white; padding: 10px 14px; border-bottom: 1px solid #e2e8f0; }
+    .search-box { width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; outline: none; margin-bottom: 8px; }
+    .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+    .chip { padding: 6px 14px; border-radius: 20px; background: #e2e8f0; color: #1e293b; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; border: none; }
+    .chip.active { background: #0f2a52; color: white; }
+    #map { flex: 1; width: 100%; z-index: 1; }
+    .status-card { background: white; padding: 12px 16px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+    .status-card h3 { font-size: 14px; color: #0f2a52; }
+    .status-card p { font-size: 12px; color: #64748b; margin-top: 2px; }
+    .eta-pill { background: #dcfce7; color: #166534; font-size: 11px; font-weight: 700; padding: 5px 10px; border-radius: 12px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>BGI BANSAL GROUP</h1>
+      <p>BHOPAL • INDORE • MANDIDEEP</p>
+    </div>
+    <div class="live-badge"><span class="dot"></span> LIVE</div>
+  </div>
+  <div class="controls">
+    <input type="text" id="searchInput" class="search-box" placeholder="Search bus (e.g. 01, 30, 31, 32)..." />
+    <div class="chips" id="busChips">
+      <button class="chip active" data-bus="ALL">All Buses</button>
+      <button class="chip" data-bus="01">01</button>
+      <button class="chip" data-bus="30">30</button>
+      <button class="chip" data-bus="31">31</button>
+      <button class="chip" data-bus="32">32</button>
+    </div>
+  </div>
+  <div id="map"></div>
+  <div class="status-card">
+    <div>
+      <h3 id="statusTitle">All Active Buses</h3>
+      <p id="statusInfo">Map pe live bus select karke location dekhein.</p>
+    </div>
+    <span class="eta-pill" id="etaPill">Live</span>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getDatabase, ref, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+    // APNA FIREBASE CONFIG YAHAN PASTE KAREIN
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      databaseURL: "https://YOUR_PROJECT-default-rtdb.firebaseio.com",
+      projectId: "YOUR_PROJECT",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    const map = L.map('map').setView([23.251, 77.458], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
+
+    const markers = {};
+    let selectedBus = "ALL";
+    let allBuses = {};
+
+    function busIcon(num) {
+      return L.divIcon({
+        className: '',
+        html: `<div style="background:#0f2a52;color:white;font-weight:700;font-size:11px;padding:4px 8px;border-radius:12px;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,0.3);">${num}</div>`,
+        iconSize: [34, 24],
+        iconAnchor: [17, 12]
+      });
+    }
+
+    function renderMap() {
+      Object.values(markers).forEach(m => map.removeLayer(m));
+      let activeCount = 0;
+
+      Object.keys(allBuses).forEach(num => {
+        const b = allBuses[num];
+        if (!b.active) return;
+        if (selectedBus === "ALL" || selectedBus === num) {
+          activeCount++;
+          const m = L.marker([b.lat, b.lng], { icon: busIcon(num) }).addTo(map);
+          m.bindPopup(`<b>Bus ${num}</b><br>${b.plate || ''}<br>Updated: ${new Date(b.updatedAt).toLocaleTimeString()}`);
+          markers[num] = m;
+          if (selectedBus === num) {
+            map.setView([b.lat, b.lng], 15);
+            document.getElementById('statusTitle').innerText = `Bus ${num} (${b.plate || 'Active'})`;
+            document.getElementById('statusInfo').innerText = `Last updated: ${new Date(b.updatedAt).toLocaleTimeString()}`;
+            document.getElementById('etaPill').innerText = `Live`;
+          }
+        }
+      });
+
+      if (selectedBus === "ALL") {
+        document.getElementById('statusTitle').innerText = `All Active Buses (${activeCount})`;
+        document.getElementById('statusInfo').innerText = activeCount > 0 ? "Live GPS location active." : "Abhi koi bus trip pe nahi hai.";
+        document.getElementById('etaPill').innerText = `${activeCount} Live`;
+      } else if (!allBuses[selectedBus] || !allBuses[selectedBus].active) {
+        document.getElementById('statusTitle').innerText = `Bus ${selectedBus} (Offline)`;
+        document.getElementById('statusInfo').innerText = `Driver ne abhi trip start nahi ki hai.`;
+        document.getElementById('etaPill').innerText = `Offline`;
+      }
+    }
+
+    onValue(ref(db, 'buses'), (snapshot) => {
+      allBuses = snapshot.val() || {};
+      renderMap();
+    });
+
+    document.querySelectorAll('.chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+        btn.classList.add('active');
+        selectedBus = btn.dataset.bus;
+        renderMap();
+      });
+    });
+
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      const val = e.target.value.trim();
+      selectedBus = val === "" ? "ALL" : val;
+      renderMap();
+    });
+  </script>
+</body>
+</html>
